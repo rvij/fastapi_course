@@ -1,0 +1,125 @@
+# =====================================================================
+# Service C — Inventory gRPC Service Deployment
+# =====================================================================
+#
+# This Deployment runs the gRPC Inventory Service.
+# Key differences from the REST service deployments:
+#
+# 1. gRPC Health Probes: Uses K8s native gRPC health checking (K8s 1.24+)
+#    instead of HTTP health checks. gRPC has its own health protocol
+#    defined in grpc.health.v1.Health.
+#
+# 2. Port: 50051 (gRPC convention) instead of 8000 (HTTP convention).
+#
+# 3. No HTTP endpoints: This service only speaks gRPC (Protocol Buffers
+#    over HTTP/2). The gateway translates REST ↔ gRPC for external clients.
+#
+# gRPC Load Balancing Considerations:
+# ─────────────────────────────────────
+# gRPC uses HTTP/2, which creates long-lived connections with multiplexing.
+# This means a single connection can handle many concurrent RPCs.
+# However, this can cause UNEVEN load distribution because:
+#   - Connection is established to ONE Pod
+#   - All RPCs go through that single connection
+#   - New Pods don't get traffic until new connections are created
+#
+# Solutions:
+#   1. Client-side load balancing: Use round_robin or pick_first lb policy
+#   2. Service mesh (Istio/Linkerd): L7 load balancing per-RPC
+#   3. Headless Service: DNS returns all Pod IPs, client picks one
+#   4. Max connection age: Force periodic reconnection (server-side)
+# =====================================================================
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: service-c
+  namespace: fastapi-mastery
+  labels:
+    app: service-c
+    app.kubernetes.io/name: service-c
+    app.kubernetes.io/component: inventory-service
+    app.kubernetes.io/part-of: fastapi-mastery
+spec:
+  replicas: 2
+
+  selector:
+    matchLabels:
+      app: service-c
+
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+
+  template:
+    metadata:
+      labels:
+        app: service-c
+        app.kubernetes.io/name: service-c
+        app.kubernetes.io/component: inventory-service
+    spec:
+      terminationGracePeriodSeconds: 30
+
+      containers:
+        - name: service-c
+          image: service-c-inventory:latest
+          imagePullPolicy: Never  # Change to Always for production
+
+          ports:
+            - name: grpc
+              containerPort: 50051
+              protocol: TCP
+
+          env:
+            - name: GRPC_PORT
+              value: "50051"
+            - name: LOG_LEVEL
+              value: "INFO"
+
+          # Resource allocation for a gRPC service.
+          # gRPC services tend to use slightly more CPU due to
+          # protobuf serialization/deserialization (binary processing).
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "400m"
+              memory: "256Mi"
+
+          # ─────────────────────────────────────────────────────────
+          # gRPC Health Probes (Kubernetes 1.24+)
+          # ─────────────────────────────────────────────────────────
+          # Instead of HTTP probes, we use K8s native gRPC health checks.
+          # This calls the grpc.health.v1.Health service that our server
+          # registers (see server.py).
+          #
+          # The health service responds with:
+          #   SERVING     → Pod is healthy
+          #   NOT_SERVING → Pod is unhealthy (during shutdown)
+          #
+          # Note: If your K8s version doesn't support gRPC probes,
+          # use exec probes with grpc_health_probe binary instead:
+          #   livenessProbe:
+          #     exec:
+          #       command: ["/bin/grpc_health_probe", "-addr=:50051"]
+          livenessProbe:
+            grpc:
+              port: 50051
+              # service: "" means check the overall server health.
+              # You can also check specific services:
+              # service: "inventory.InventoryService"
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+
+          readinessProbe:
+            grpc:
+              port: 50051
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3

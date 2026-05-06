@@ -1,0 +1,214 @@
+# =============================================================================
+# Chapter 6: Observability — OpenTelemetry Collector Configuration
+# =============================================================================
+#
+# The OpenTelemetry Collector is a vendor-agnostic proxy for telemetry data.
+# It sits between your application and your observability backends (Jaeger,
+# Prometheus, etc.) and provides:
+#
+#   1. RECEIVING: Accept telemetry data from applications via OTLP
+#   2. PROCESSING: Batch, filter, sample, enrich, and transform data
+#   3. EXPORTING: Send processed data to one or more backends
+#
+# ARCHITECTURE:
+#
+#   Application ──OTLP──▶ [Receivers] ──▶ [Processors] ──▶ [Exporters]
+#                                                             │   │
+#                                                          Jaeger Prometheus
+#
+# CONFIGURATION STRUCTURE:
+#
+#   receivers:    How the Collector ingests data
+#   processors:   How the Collector transforms/filters data
+#   exporters:    Where the Collector sends data
+#   service:      Wires receivers → processors → exporters into pipelines
+#
+# The `service.pipelines` section is where you define the data flow.
+# You can have separate pipelines for traces and metrics, each with
+# different processors and exporters.
+# =============================================================================
+
+
+# =============================================================================
+# RECEIVERS
+# =============================================================================
+# Receivers define how the Collector ingests telemetry data.
+#
+# OTLP is the native OpenTelemetry protocol. It supports both gRPC and HTTP.
+# Your application sends data here using the OTLP exporter.
+#
+# gRPC (port 4317): More efficient (binary protobuf, HTTP/2 multiplexing).
+#   Use for: Service-to-Collector communication within a datacenter.
+#
+# HTTP (port 4318): More compatible (works through HTTP proxies/load balancers).
+#   Use for: When gRPC isn't possible (browser, serverless, corporate firewalls).
+# =============================================================================
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        # The gRPC endpoint. Applications connect here.
+        # In Docker, the service name is "otel-collector", so apps connect to
+        # "otel-collector:4317".
+        endpoint: 0.0.0.0:4317
+      http:
+        # The HTTP endpoint. Alternative to gRPC for environments where
+        # gRPC doesn't work well (e.g., behind an HTTP-only load balancer).
+        endpoint: 0.0.0.0:4318
+
+
+# =============================================================================
+# PROCESSORS
+# =============================================================================
+# Processors transform, filter, or enrich telemetry data before it's exported.
+# They run in the order specified in the pipeline.
+#
+# IMPORTANT: Processors can DROP data (sampling, filtering). Be careful with
+# processor configuration in production — you don't want to accidentally
+# drop important traces or metrics.
+# =============================================================================
+processors:
+
+  # ---------------------------------------------------------------------------
+  # BATCH PROCESSOR
+  # ---------------------------------------------------------------------------
+  # Batches telemetry data before sending to exporters.
+  #
+  # Why batch?
+  #   - Reduces the number of outgoing connections/requests to backends
+  #   - More efficient network usage (one big request vs many small ones)
+  #   - Reduces load on backends (fewer write operations)
+  #
+  # Tradeoff: Adds latency. Data is held for up to `timeout` before being sent.
+  # In practice, this is fine — you don't need sub-second trace visibility.
+  # ---------------------------------------------------------------------------
+  batch:
+    # Maximum number of spans/metrics in a single batch.
+    # Larger batches = fewer export calls but more memory usage.
+    send_batch_size: 1024
+
+    # Maximum time to wait before sending a batch, even if it's not full.
+    # This ensures data doesn't sit in the buffer too long.
+    timeout: 5s
+
+    # Maximum number of spans/metrics to buffer before dropping data.
+    # If the Collector can't export fast enough, it will drop oldest data
+    # when this limit is reached. Set this based on your memory budget.
+    send_batch_max_size: 2048
+
+  # ---------------------------------------------------------------------------
+  # MEMORY LIMITER PROCESSOR
+  # ---------------------------------------------------------------------------
+  # Prevents the Collector from using too much memory and crashing.
+  #
+  # When memory usage exceeds the limit, the Collector will:
+  #   1. Start dropping data (in order to reduce memory)
+  #   2. Log warnings about dropped data
+  #   3. Resume normal operation when memory drops below the limit
+  #
+  # This is a SAFETY NET. If you're regularly hitting the memory limit,
+  # you need to:
+  #   - Increase the Collector's memory allocation
+  #   - Reduce the volume of telemetry (sampling, filtering)
+  #   - Scale out with multiple Collector instances
+  # ---------------------------------------------------------------------------
+  memory_limiter:
+    # Hard limit: if the Collector uses this much memory, start dropping data.
+    limit_mib: 512
+
+    # Spike limit: maximum expected memory spike from a single batch.
+    # This should be less than (limit_mib - baseline_memory).
+    spike_limit_mib: 128
+
+    # How often to check memory usage.
+    check_interval: 5s
+
+
+# =============================================================================
+# EXPORTERS
+# =============================================================================
+# Exporters send processed telemetry data to backends.
+#
+# You can configure MULTIPLE exporters and send the SAME data to multiple
+# backends. For example, send traces to both Jaeger (for visualization)
+# and a data lake (for long-term storage/analysis).
+# =============================================================================
+exporters:
+
+  # ---------------------------------------------------------------------------
+  # OTLP/gRPC EXPORTER — sends traces to Jaeger
+  # ---------------------------------------------------------------------------
+  # Jaeger natively supports OTLP ingestion (since Jaeger 1.35+).
+  # We send traces directly using the OTLP protocol.
+  # ---------------------------------------------------------------------------
+  otlp/jaeger:
+    endpoint: jaeger:4317
+    tls:
+      # Disable TLS for local development. In production, ALWAYS use TLS.
+      insecure: true
+
+  # ---------------------------------------------------------------------------
+  # PROMETHEUS EXPORTER — exposes metrics for Prometheus to scrape
+  # ---------------------------------------------------------------------------
+  # This exporter converts OTel metrics to Prometheus format and exposes
+  # them on an HTTP endpoint. Prometheus then scrapes this endpoint.
+  #
+  # This bridges OTel's PUSH model with Prometheus's PULL model:
+  #   App ──push──▶ Collector ──expose──▶ /metrics ◀──scrape── Prometheus
+  # ---------------------------------------------------------------------------
+  prometheus:
+    # The endpoint where Prometheus will scrape metrics.
+    endpoint: 0.0.0.0:8889
+    # Namespace prefix for all metrics (e.g., "otel_http_requests_total").
+    namespace: otel
+
+  # ---------------------------------------------------------------------------
+  # DEBUG EXPORTER — logs telemetry data to the Collector's stdout
+  # ---------------------------------------------------------------------------
+  # Useful for development and debugging. Shows exactly what the Collector
+  # is receiving and exporting. Disable in production (very noisy).
+  # ---------------------------------------------------------------------------
+  debug:
+    # "detailed" shows full span/metric content. Use "basic" for less output.
+    verbosity: basic
+
+
+# =============================================================================
+# SERVICE — Pipeline Configuration
+# =============================================================================
+# The service section wires everything together into pipelines.
+#
+# A pipeline has three stages:
+#   receivers → processors → exporters
+#
+# You define separate pipelines for each signal type (traces, metrics, logs).
+# Each pipeline can have different processors and exporters.
+#
+# DATA FLOW:
+#
+#   Traces:  otlp receiver → memory_limiter → batch → jaeger + debug exporters
+#   Metrics: otlp receiver → memory_limiter → batch → prometheus + debug exporters
+# =============================================================================
+service:
+  pipelines:
+    # ─── Traces Pipeline ───
+    # Receives traces via OTLP, processes them, exports to Jaeger and debug log.
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlp/jaeger, debug]
+
+    # ─── Metrics Pipeline ───
+    # Receives metrics via OTLP, processes them, exports to Prometheus endpoint.
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [prometheus, debug]
+
+  # Telemetry for the Collector itself (meta-observability).
+  # The Collector exposes its own metrics so you can monitor the monitor.
+  telemetry:
+    logs:
+      level: info
+    metrics:
+      address: 0.0.0.0:8888

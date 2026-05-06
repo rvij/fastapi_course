@@ -1,0 +1,46 @@
+# =====================================================================
+# Service C — ClusterIP Service (gRPC, Internal Only)
+# =====================================================================
+#
+# This Service exposes the gRPC Inventory Service within the cluster.
+# It uses the conventional gRPC port 50051.
+#
+# Accessible via DNS:
+#   service-c-grpc:50051     (within the same namespace)
+#   service-c-grpc.fastapi-mastery.svc.cluster.local:50051 (full DNS)
+#
+# gRPC-Specific Considerations:
+# ─────────────────────────────
+# 1. Port naming: The port name should start with "grpc" for service mesh
+#    compatibility (Istio/Linkerd use port names to detect gRPC traffic).
+#
+# 2. appProtocol: Explicitly declares the protocol as gRPC (K8s 1.20+).
+#    This helps K8s and service meshes handle gRPC traffic correctly
+#    (e.g., proper health checking, L7 load balancing).
+#
+# 3. sessionAffinity: Consider setting this to "ClientIP" for gRPC to
+#    ensure a client always connects to the same Pod (sticky sessions).
+#    This can help with connection reuse but reduces load distribution.
+#    Default is "None" (round-robin).
+# =====================================================================
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: service-c-grpc
+  namespace: fastapi-mastery
+  labels:
+    app: service-c
+    app.kubernetes.io/name: service-c
+    app.kubernetes.io/component: inventory-service
+    app.kubernetes.io/part-of: fastapi-mastery
+spec:
+  type: ClusterIP
+  selector:
+    app: service-c
+  ports:
+    - name: grpc
+      protocol: TCP
+      port: 50051        # Service port (what clients connect to).
+      targetPort: 50051  # Pod port (where the gRPC server listens).
+      # appProtocol: "grpc"  # Uncomment for K8s 1.20+ (protocol hint).

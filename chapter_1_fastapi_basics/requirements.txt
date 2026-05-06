@@ -1,0 +1,18 @@
+# FastAPI - The web framework for building APIs
+# Pin exact versions for reproducibility. In production, you'd use a lockfile (pip-compile, poetry.lock).
+fastapi==0.115.0
+
+# Uvicorn - ASGI server that actually runs your FastAPI app
+# [standard] installs uvloop (faster event loop) and httptools (faster HTTP parsing)
+uvicorn[standard]==0.30.0
+
+# Pydantic - Data validation library that FastAPI uses under the hood
+# [email] adds email-validator for EmailStr support
+pydantic[email]==2.9.0
+
+# HTTPX - Async HTTP client, used for testing FastAPI apps
+# We use its TestClient (via Starlette) to make requests without starting a real server
+httpx==0.27.0
+
+# Pytest - Testing framework
+pytest==8.3.0

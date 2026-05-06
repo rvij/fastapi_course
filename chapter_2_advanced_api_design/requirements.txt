@@ -1,0 +1,12 @@
+# Chapter 2: Advanced API Design & Configuration
+# -----------------------------------------------
+# Pin exact versions for reproducible builds.
+# In production, use pip-compile (pip-tools) or Poetry for lock files.
+
+fastapi==0.115.0
+uvicorn[standard]==0.30.0
+pydantic==2.9.0
+orjson==3.10.0
+httpx==0.27.0
+pytest==8.3.0
+python-multipart==0.0.9

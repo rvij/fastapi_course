@@ -1,0 +1,88 @@
+# =====================================================================
+# Kubernetes ConfigMap — Shared Configuration
+# =====================================================================
+#
+# ConfigMaps store non-sensitive configuration data as key-value pairs.
+# They decouple configuration from container images so you can:
+#   - Change settings without rebuilding images
+#   - Use the same image in dev, staging, and production
+#   - Manage configuration centrally
+#
+# How Pods consume ConfigMaps:
+#   1. Environment Variables:
+#      env:
+#      - name: LOG_LEVEL
+#        valueFrom:
+#          configMapKeyRef:
+#            name: app-config
+#            key: LOG_LEVEL
+#
+#   2. envFrom (all keys as env vars):
+#      envFrom:
+#      - configMapRef:
+#          name: app-config
+#
+#   3. Volume Mount (keys become files):
+#      volumes:
+#      - name: config
+#        configMap:
+#          name: app-config
+#      containers:
+#      - volumeMounts:
+#        - name: config
+#          mountPath: /etc/config
+#          # /etc/config/LOG_LEVEL contains "INFO"
+#
+# ConfigMap Limits:
+#   - Max size: 1 MiB (use Secrets for larger data)
+#   - Not encrypted (use Secrets for sensitive data)
+#   - Changes don't auto-restart Pods (use Reloader or manual rollout)
+#
+# To update and restart Pods:
+#   kubectl apply -f configmap.yaml
+#   kubectl rollout restart deployment/service-a -n fastapi-mastery
+# =====================================================================
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-config
+  namespace: fastapi-mastery
+  labels:
+    app.kubernetes.io/part-of: fastapi-mastery
+data:
+  # ─────────────────────────────────────────────────────────────────
+  # Application Settings
+  # ─────────────────────────────────────────────────────────────────
+  # These are injected as environment variables into the containers.
+  # The application's config.py reads them via os.getenv().
+  LOG_LEVEL: "INFO"
+  APP_VERSION: "1.0.0"
+
+  # ─────────────────────────────────────────────────────────────────
+  # Service Discovery URLs
+  # ─────────────────────────────────────────────────────────────────
+  # In Kubernetes, services discover each other via DNS.
+  # Format: <service-name>.<namespace>.svc.cluster.local
+  # Since all our services are in the same namespace, we can use
+  # just the service name (e.g., "service-b").
+  #
+  # These values match the Service resource names defined in
+  # service-b-service.yaml and service-c-service.yaml.
+  SERVICE_B_URL: "http://service-b:8000"
+  SERVICE_C_GRPC_HOST: "service-c-grpc"
+  SERVICE_C_GRPC_PORT: "50051"
+
+  # ─────────────────────────────────────────────────────────────────
+  # HTTP Client Settings
+  # ─────────────────────────────────────────────────────────────────
+  HTTP_TIMEOUT: "10.0"
+  HTTP_MAX_CONNECTIONS: "100"
+  HTTP_MAX_KEEPALIVE: "20"
+  HTTP_MAX_RETRIES: "3"
+
+  # ─────────────────────────────────────────────────────────────────
+  # Circuit Breaker Settings
+  # ─────────────────────────────────────────────────────────────────
+  CIRCUIT_BREAKER_FAILURE_THRESHOLD: "5"
+  CIRCUIT_BREAKER_RECOVERY_TIMEOUT: "30.0"

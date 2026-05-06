@@ -1,0 +1,214 @@
+# =====================================================================
+# Service A — API Gateway Deployment
+# =====================================================================
+#
+# A Deployment manages a set of identical Pods (replicas).
+# It ensures the desired number of Pods are always running and handles:
+#   - Self-healing: Replaces crashed Pods automatically.
+#   - Rolling updates: Updates Pods one-by-one for zero downtime.
+#   - Scaling: Adjusts the number of replicas.
+#   - Rollback: Reverts to a previous version if an update fails.
+#
+# Key fields explained:
+#   replicas: How many identical Pods to run.
+#   selector: How the Deployment finds which Pods it manages.
+#   template: The Pod specification (what containers to run).
+#   strategy: How updates are performed (RollingUpdate or Recreate).
+#
+# Relationship:
+#   Deployment → manages → ReplicaSet → manages → Pods
+#   (You rarely interact with ReplicaSets directly)
+# =====================================================================
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: service-a
+  namespace: fastapi-mastery
+  labels:
+    # Standard Kubernetes labels for identification and tooling.
+    app: service-a
+    app.kubernetes.io/name: service-a
+    app.kubernetes.io/component: api-gateway
+    app.kubernetes.io/part-of: fastapi-mastery
+spec:
+  # ─────────────────────────────────────────────────────────────────
+  # Replica Count
+  # ─────────────────────────────────────────────────────────────────
+  # Run 2 copies of this Pod for high availability.
+  # If one Pod or Node fails, the other continues serving traffic.
+  # The HPA (hpa.yaml) can scale this up to 10 based on CPU usage.
+  replicas: 2
+
+  # ─────────────────────────────────────────────────────────────────
+  # Selector
+  # ─────────────────────────────────────────────────────────────────
+  # The Deployment uses this selector to find which Pods it manages.
+  # It MUST match the labels in the Pod template below.
+  # This is how K8s connects Deployments → Pods.
+  selector:
+    matchLabels:
+      app: service-a
+
+  # ─────────────────────────────────────────────────────────────────
+  # Update Strategy
+  # ─────────────────────────────────────────────────────────────────
+  # RollingUpdate: Replace Pods gradually (zero downtime).
+  #   maxSurge: 1       → Allow 1 extra Pod during update (3 total briefly)
+  #   maxUnavailable: 0 → Never go below desired replica count
+  #
+  # This means during a deployment:
+  #   Step 1: Create 1 new Pod (v2)    → 2 old + 1 new = 3 Pods
+  #   Step 2: Wait for new Pod ready   → Health check passes
+  #   Step 3: Terminate 1 old Pod (v1) → 1 old + 1 new = 2 Pods
+  #   Step 4: Create 1 new Pod (v2)    → 1 old + 2 new = 3 Pods
+  #   Step 5: Terminate last old Pod   → 0 old + 2 new = 2 Pods ✅
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+
+  template:
+    metadata:
+      labels:
+        # These labels MUST match the selector above.
+        app: service-a
+        app.kubernetes.io/name: service-a
+        app.kubernetes.io/component: api-gateway
+    spec:
+      # ─────────────────────────────────────────────────────────────
+      # Termination Grace Period
+      # ─────────────────────────────────────────────────────────────
+      # When K8s wants to stop a Pod (during updates, scaling down, etc.):
+      #   1. Pod is removed from Service endpoints (no new traffic)
+      #   2. SIGTERM is sent to the container
+      #   3. Wait up to terminationGracePeriodSeconds
+      #   4. If still running, SIGKILL is sent (forced termination)
+      #
+      # 30 seconds is enough for most FastAPI apps to finish
+      # in-flight requests and close connections.
+      terminationGracePeriodSeconds: 30
+
+      containers:
+        - name: service-a
+          # ─────────────────────────────────────────────────────────
+          # Container Image
+          # ─────────────────────────────────────────────────────────
+          # In production, use a specific tag (not :latest):
+          #   image: myregistry.io/service-a-gateway:1.2.3
+          #
+          # :latest is convenient for development but dangerous in
+          # production because:
+          #   - You don't know which version is running
+          #   - Rollbacks don't work (same tag, different image)
+          #   - imagePullPolicy: Always adds latency to Pod starts
+          image: service-a-gateway:latest
+          # Never: Use the local image (for Minikube/kind development).
+          # Always: Always pull from registry (production).
+          # IfNotPresent: Pull only if not cached locally (default for tags).
+          imagePullPolicy: Never  # Change to Always for production
+
+          # ─────────────────────────────────────────────────────────
+          # Container Port
+          # ─────────────────────────────────────────────────────────
+          # Declaring ports is informational (documentation).
+          # The actual port mapping is done by the Service resource.
+          ports:
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+
+          # ─────────────────────────────────────────────────────────
+          # Environment Variables from ConfigMap and Secret
+          # ─────────────────────────────────────────────────────────
+          # envFrom injects ALL keys from a ConfigMap/Secret as env vars.
+          # The application reads them via os.getenv().
+          #
+          # Injection order matters:
+          #   1. ConfigMap values are set first.
+          #   2. Secret values override ConfigMap values (if keys collide).
+          #   3. Individual 'env' entries override both (below).
+          envFrom:
+            - configMapRef:
+                name: app-config
+            - secretRef:
+                name: app-secret
+
+          # Additional environment variables.
+          env:
+            - name: APP_NAME
+              value: "Service A - API Gateway"
+
+          # ─────────────────────────────────────────────────────────
+          # Resource Requests and Limits
+          # ─────────────────────────────────────────────────────────
+          # requests: Minimum resources GUARANTEED to the container.
+          #   - Used by the K8s scheduler to find a suitable Node.
+          #   - Used by HPA to calculate utilization percentage.
+          #
+          # limits: Maximum resources the container can use.
+          #   - CPU limit: Container is THROTTLED (slowed down).
+          #   - Memory limit: Container is OOM-KILLED (terminated).
+          #
+          # Best practices:
+          #   - Always set requests (required for HPA and scheduling).
+          #   - Set limits to prevent runaway containers.
+          #   - Start with requests = limits and tune based on metrics.
+          #   - CPU: 100m-500m is typical for a Python web service.
+          #   - Memory: 128Mi-512Mi is typical for FastAPI.
+          resources:
+            requests:
+              cpu: "100m"       # 0.1 CPU cores guaranteed
+              memory: "128Mi"   # 128 MiB RAM guaranteed
+            limits:
+              cpu: "500m"       # Max 0.5 CPU cores
+              memory: "256Mi"   # Max 256 MiB RAM (OOM-killed if exceeded)
+
+          # ─────────────────────────────────────────────────────────
+          # Liveness Probe
+          # ─────────────────────────────────────────────────────────
+          # "Is the process alive and functioning?"
+          # If this fails, K8s RESTARTS the Pod.
+          #
+          # Use case: Detect deadlocks, infinite loops, or crashed processes
+          # that are still running but not responding.
+          #
+          # ⚠️ Don't check dependencies here! If your DB is down,
+          # restarting the Pod won't fix the DB. Use readinessProbe
+          # for dependency checks instead.
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            # Wait 10 seconds before the first probe.
+            # Gives the app time to start up (import modules, init clients).
+            initialDelaySeconds: 10
+            # Check every 15 seconds.
+            periodSeconds: 15
+            # Wait up to 5 seconds for a response.
+            timeoutSeconds: 5
+            # Restart after 3 consecutive failures (45 seconds of failure).
+            failureThreshold: 3
+
+          # ─────────────────────────────────────────────────────────
+          # Readiness Probe
+          # ─────────────────────────────────────────────────────────
+          # "Can this Pod handle requests right now?"
+          # If this fails, the Pod is removed from the Service
+          # (no traffic sent to it) but NOT restarted.
+          #
+          # Use case:
+          #   - Pod is starting up (connections not established yet)
+          #   - Pod is overloaded (temporarily can't handle more requests)
+          #   - A dependency is down (circuit breaker is open)
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+            # How many successes before the Pod is considered ready again.
+            successThreshold: 1

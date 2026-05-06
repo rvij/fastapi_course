@@ -1,0 +1,269 @@
+# =============================================================================
+# Docker Compose — Production-Like Configuration
+# =============================================================================
+#
+# This file simulates a production deployment on your local machine.
+# It uses the optimized multi-stage Dockerfile (not Dockerfile.dev) and
+# applies production-oriented settings:
+#
+#   - No volume mounts for code (image is the artifact)
+#   - Resource limits (memory, CPU)
+#   - Restart policies
+#   - Proper logging configuration
+#   - Health checks with production-appropriate intervals
+#
+# Usage:
+#   docker compose -f docker-compose.prod.yml up --build
+#   docker compose -f docker-compose.prod.yml down
+#
+# This is NOT meant for actual production deployment (use Kubernetes, ECS,
+# etc. for that). It's for testing your production Dockerfile locally and
+# catching issues before they reach staging/production.
+#
+# Common issues this catches:
+#   - Missing files not copied in Dockerfile (works in dev due to volume mount)
+#   - Environment variables that have defaults in dev but not in prod
+#   - Permission issues from running as non-root user
+#   - Health check timing issues
+# =============================================================================
+
+services:
+  # ===========================================================================
+  # API Service — Production Configuration
+  # ===========================================================================
+  api:
+    build:
+      context: .
+      # Uses the PRODUCTION Dockerfile (multi-stage, optimized).
+      # This is the same image you'd deploy to staging/production.
+      dockerfile: Dockerfile
+
+    container_name: fastapi_prod_api
+
+    ports:
+      - "8000:8000"
+
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgres@db:5432/fastapi_demo
+      - REDIS_URL=redis://redis:6379/0
+      - APP_ENV=production
+      - LOG_LEVEL=WARNING
+      - DEBUG=false
+      - WORKERS=2
+
+    # NO volume mounts for code!
+    # In production, the code is baked into the image. This ensures:
+    # 1. Immutability: What you tested is exactly what runs
+    # 2. Security: No host filesystem access
+    # 3. Portability: Image works on any host without the source code
+
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+    networks:
+      - prod_network
+
+    # Resource limits prevent a single container from consuming all host resources.
+    #
+    # deploy.resources is Docker Compose's way of setting resource constraints.
+    # In Kubernetes, these map to resources.requests and resources.limits.
+    #
+    # Memory:
+    #   limits.memory: Hard cap. Container is OOM-killed if it exceeds this.
+    #   reservations.memory: Guaranteed minimum. Docker ensures this is available.
+    #
+    # CPUs:
+    #   limits.cpus: Maximum CPU time. "0.50" means 50% of one CPU core.
+    #   reservations.cpus: Guaranteed minimum CPU time.
+    #
+    # Sizing guidelines for FastAPI:
+    #   - 256MB per uvicorn worker is usually sufficient
+    #   - CPU depends on workload (I/O bound needs less, CPU bound needs more)
+    #   - Start conservative and increase based on monitoring
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: "1.0"
+        reservations:
+          memory: 256M
+          cpus: "0.25"
+
+    # Restart policy for production.
+    #
+    # "on-failure" restarts the container only if it exits with a non-zero
+    # exit code (i.e., a crash). It does NOT restart on:
+    #   - Successful exit (exit code 0)
+    #   - Manual stop (docker compose stop)
+    #   - Docker daemon restart (use "always" for that)
+    #
+    # max_retries: 5 prevents infinite restart loops. If the container crashes
+    # 5 times, something is fundamentally wrong and restarting won't help.
+    # This triggers alerts in monitoring systems.
+    restart: on-failure:5
+
+    # Logging configuration for production.
+    #
+    # json-file: Docker's default logging driver, stores logs as JSON.
+    # max-size: Rotate logs when they exceed 10MB (prevents disk fill-up).
+    # max-file: Keep only 3 rotated log files (total: 30MB max per container).
+    #
+    # In a real production setup, you'd use a centralized logging driver
+    # (fluentd, awslogs, gcplogs) instead of json-file. But for local
+    # production testing, json-file with rotation is appropriate.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ===========================================================================
+  # PostgreSQL — Production Configuration
+  # ===========================================================================
+  db:
+    image: postgres:16-alpine
+
+    container_name: fastapi_prod_db
+
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=fastapi_demo
+      # Production PostgreSQL tuning:
+      # shared_buffers: Memory for caching data (25% of available memory)
+      # effective_cache_size: Planner hint for OS cache size (50-75% of memory)
+      # These are passed as command arguments below.
+
+    # PostgreSQL with production-oriented settings.
+    # These override the default postgresql.conf values:
+    #
+    # shared_buffers=128MB: Memory for PostgreSQL's shared buffer cache.
+    #   Default is 128KB, which is way too low. Set to ~25% of container memory.
+    #
+    # max_connections=100: Maximum simultaneous connections.
+    #   Calculate: num_containers × pool_size_per_container < max_connections
+    #   With 2 API containers × 15 connections each = 30, well under 100.
+    #
+    # log_statement=none: Don't log every SQL statement in production.
+    #   This reduces I/O and log volume. Set to 'all' for debugging.
+    command: >
+      postgres
+      -c shared_buffers=128MB
+      -c max_connections=100
+      -c log_statement=none
+      -c log_min_duration_statement=1000
+
+    volumes:
+      - prod_postgres_data:/var/lib/postgresql/data
+
+    # In production, the database port is NOT exposed to the host.
+    # Only the API containers (on the same network) can reach it.
+    # This is a basic security measure — defense in depth.
+    # Uncomment the ports section if you need direct access for debugging.
+    # ports:
+    #   - "5432:5432"
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+    networks:
+      - prod_network
+
+    restart: on-failure:5
+
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: "1.0"
+        reservations:
+          memory: 256M
+          cpus: "0.25"
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ===========================================================================
+  # Redis — Production Configuration
+  # ===========================================================================
+  redis:
+    image: redis:7-alpine
+
+    container_name: fastapi_prod_redis
+
+    # Redis with production settings:
+    # --maxmemory 128mb: Hard memory limit for Redis data.
+    # --maxmemory-policy allkeys-lru: Evict least recently used keys when full.
+    # --save "": Disable RDB snapshots (cache-only, no persistence needed).
+    # --appendonly no: Disable AOF persistence.
+    # --protected-mode yes: Require authentication or bind address.
+    # --bind 0.0.0.0: Accept connections from any container on the network.
+    command: >
+      redis-server
+      --maxmemory 128mb
+      --maxmemory-policy allkeys-lru
+      --save ""
+      --appendonly no
+
+    # No port exposure in production — Redis should only be reached
+    # by application containers via the internal Docker network.
+    # ports:
+    #   - "6379:6379"
+
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+    networks:
+      - prod_network
+
+    restart: on-failure:5
+
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: "0.5"
+        reservations:
+          memory: 64M
+          cpus: "0.1"
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Note: No Adminer service in production!
+  # Database management UIs are a security risk in production environments.
+  # Use secure SSH tunnels or VPN to access production databases when needed.
+
+
+# =============================================================================
+# Volumes — Production
+# =============================================================================
+volumes:
+  prod_postgres_data:
+    name: fastapi_prod_postgres_data
+
+
+# =============================================================================
+# Networks — Production
+# =============================================================================
+networks:
+  prod_network:
+    name: fastapi_prod_network
+    driver: bridge

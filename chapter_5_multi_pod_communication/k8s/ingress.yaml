@@ -1,0 +1,143 @@
+# =====================================================================
+# Ingress — Path-Based Routing
+# =====================================================================
+#
+# An Ingress resource defines rules for routing external HTTP(S) traffic
+# to Services within the cluster. It provides:
+#   1. Path-based routing: /api/orders → Service B, /api/inventory → Service C
+#   2. Host-based routing: api.example.com → Service A, admin.example.com → Admin
+#   3. TLS/SSL termination: HTTPS at the edge, HTTP internally
+#   4. A single external IP: Cost-effective vs one LoadBalancer per Service
+#
+# Ingress vs LoadBalancer Service:
+#   LoadBalancer: 1 public IP per Service ($$$)
+#   Ingress: 1 public IP for ALL Services ($)
+#
+# Ingress requires an Ingress Controller to be installed:
+#   - NGINX Ingress Controller (most popular, open source)
+#   - Traefik (built-in dashboard, auto-discovery)
+#   - HAProxy (enterprise-grade)
+#   - AWS ALB Ingress Controller (for AWS)
+#   - GCE Ingress Controller (for GCP, default in GKE)
+#
+# Install NGINX Ingress Controller:
+#   Minikube: minikube addons enable ingress
+#   kind:     kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/main/deploy/static/provider/kind/deploy.yaml
+#   Helm:     helm install ingress-nginx ingress-nginx/ingress-nginx
+#
+# Traffic flow with Ingress:
+#   Client → DNS → Cloud LB → Ingress Controller Pod → Service → Pod
+#
+# Example:
+#   curl http://fastapi-mastery.local/api/orders
+#   → Ingress matches path "/api/orders"
+#   → Routes to Service "service-a" on port 80
+#   → Service forwards to Pod on port 8000
+# =====================================================================
+
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: fastapi-mastery-ingress
+  namespace: fastapi-mastery
+  labels:
+    app.kubernetes.io/part-of: fastapi-mastery
+  annotations:
+    # ─────────────────────────────────────────────────────────────────
+    # NGINX Ingress Controller Annotations
+    # ─────────────────────────────────────────────────────────────────
+    # These annotations configure the NGINX Ingress Controller behavior.
+    # Different controllers use different annotation prefixes.
+
+    # Specify the Ingress class (which controller handles this Ingress).
+    kubernetes.io/ingress.class: "nginx"
+
+    # Enable CORS (Cross-Origin Resource Sharing) at the Ingress level.
+    nginx.ingress.kubernetes.io/enable-cors: "true"
+
+    # Rate limiting: Max 100 requests per second per client IP.
+    # Protects backend services from traffic spikes.
+    nginx.ingress.kubernetes.io/limit-rps: "100"
+
+    # Proxy settings for the backend connection.
+    nginx.ingress.kubernetes.io/proxy-connect-timeout: "10"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "30"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "30"
+
+    # Rewrite target: Remove the matched path prefix before forwarding.
+    # Example: /api/orders → /api/orders (no rewrite in this case).
+    # If you want /api/orders → /orders, use:
+    # nginx.ingress.kubernetes.io/rewrite-target: /$2
+
+spec:
+  # ─────────────────────────────────────────────────────────────────
+  # Ingress Class (K8s 1.18+)
+  # ─────────────────────────────────────────────────────────────────
+  # Specifies which Ingress Controller should handle this Ingress.
+  # This replaces the kubernetes.io/ingress.class annotation.
+  ingressClassName: nginx
+
+  # ─────────────────────────────────────────────────────────────────
+  # TLS Configuration (HTTPS)
+  # ─────────────────────────────────────────────────────────────────
+  # Uncomment to enable HTTPS:
+  # tls:
+  #   - hosts:
+  #       - fastapi-mastery.local
+  #     secretName: fastapi-mastery-tls  # K8s Secret with TLS cert + key
+  #
+  # To create a TLS secret:
+  #   kubectl create secret tls fastapi-mastery-tls \
+  #     --cert=path/to/tls.crt \
+  #     --key=path/to/tls.key \
+  #     -n fastapi-mastery
+  #
+  # For automatic TLS with Let's Encrypt, use cert-manager:
+  #   annotations:
+  #     cert-manager.io/cluster-issuer: "letsencrypt-prod"
+
+  # ─────────────────────────────────────────────────────────────────
+  # Routing Rules
+  # ─────────────────────────────────────────────────────────────────
+  rules:
+    # Host-based routing (optional).
+    # If you don't specify a host, the rule matches ALL hosts.
+    - host: fastapi-mastery.local  # For local testing, add to /etc/hosts
+      http:
+        paths:
+          # ─── Route: All API traffic → Service A (Gateway) ───
+          # The gateway handles sub-routing internally:
+          #   /api/orders    → Service B (REST)
+          #   /api/inventory → Service C (gRPC, translated to REST)
+          - path: /api
+            pathType: Prefix
+            # Prefix: Matches any path starting with /api
+            #   /api         ✅
+            #   /api/orders  ✅
+            #   /api/foo/bar ✅
+            #   /apiary      ❌ (different path segment)
+            backend:
+              service:
+                name: service-a
+                port:
+                  number: 80
+
+          # ─── Route: Health checks → Service A ───
+          - path: /health
+            pathType: Exact
+            # Exact: Matches only this exact path (not subpaths).
+            backend:
+              service:
+                name: service-a
+                port:
+                  number: 80
+
+          # ─── Route: Root → Service A ───
+          # Catch-all for any path not matched above.
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: service-a
+                port:
+                  number: 80

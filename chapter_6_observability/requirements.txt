@@ -1,0 +1,26 @@
+# =============================================================================
+# Chapter 6: Observability — Requirements
+# =============================================================================
+# Pin your dependencies in production. These are the exact versions used and
+# tested in this chapter.
+#
+# Core framework
+fastapi==0.115.0
+uvicorn[standard]==0.30.0
+pydantic==2.9.0
+# Structured logging
+structlog==24.4.0
+# OpenTelemetry — API, SDK, and auto-instrumentation
+opentelemetry-api==1.25.0
+opentelemetry-sdk==1.25.0
+opentelemetry-instrumentation-fastapi==0.46b0
+opentelemetry-instrumentation-httpx==0.46b0
+opentelemetry-instrumentation-logging==0.46b0
+opentelemetry-exporter-otlp==1.25.0
+opentelemetry-exporter-prometheus==0.46b0
+# Prometheus client for /metrics endpoint
+prometheus-client==0.21.0
+# HTTP client (instrumented with OTel)
+httpx==0.27.0
+# Testing
+pytest==8.3.0

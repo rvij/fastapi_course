@@ -1,0 +1,333 @@
+# =============================================================================
+# Docker Compose — Local Development Stack
+# =============================================================================
+#
+# Docker Compose defines and runs multi-container applications. This file
+# describes our entire local development stack:
+#   - FastAPI application (with hot-reload)
+#   - PostgreSQL database
+#   - Redis cache
+#   - Adminer (database management UI)
+#
+# Usage:
+#   docker compose up              # Start all services (foreground)
+#   docker compose up -d           # Start all services (background/detached)
+#   docker compose up --build      # Rebuild images, then start
+#   docker compose down            # Stop and remove containers
+#   docker compose down -v         # Stop, remove containers AND volumes (data loss!)
+#   docker compose logs -f api     # Follow logs for the api service
+#   docker compose exec api bash   # Open a shell in the running api container
+#   docker compose ps              # List running containers and their status
+#
+# Environment variables:
+#   Variables are loaded from .env file (copy .env.example to .env first)
+#   and can be overridden on the command line:
+#     DATABASE_URL=... docker compose up
+#
+# =============================================================================
+
+# The Compose file version. As of Docker Compose V2, the version field is
+# optional and informational. V2 is the default CLI (docker compose vs.
+# docker-compose). We omit the version field as recommended by Docker.
+
+services:
+  # ===========================================================================
+  # API Service — Our FastAPI Application
+  # ===========================================================================
+  # This is the main application container. In development, it:
+  # - Builds from Dockerfile.dev (includes dev tools, hot-reload)
+  # - Mounts local code via volume (changes reflected instantly)
+  # - Waits for DB and Redis to be healthy before starting
+  # - Exposes port 8000 for browser/API client access
+  # ===========================================================================
+  api:
+    # Build configuration — tells Compose how to build the image.
+    build:
+      # Context is the directory sent to Docker as the build context.
+      # "." means the current directory (where docker-compose.yml lives).
+      context: .
+
+      # Use the development Dockerfile, not the production one.
+      # This gives us hot-reload, debug tools, and dev dependencies.
+      dockerfile: Dockerfile.dev
+
+    # Container name makes it easier to reference in commands:
+    # docker logs fastapi_demo_api vs. docker logs chapter_4_containerization-api-1
+    container_name: fastapi_demo_api
+
+    # Port mapping: HOST_PORT:CONTAINER_PORT
+    #
+    # "8000:8000" means:
+    #   - Container's port 8000 is accessible on the host at localhost:8000
+    #   - You can change the host port if 8000 is taken: "8001:8000"
+    #
+    # "5678:5678" is the debugpy port for VS Code remote debugging.
+    ports:
+      - "8000:8000"
+      - "5678:5678"
+
+    # Volume mounts — the key to hot-reload in development.
+    #
+    # ./app:/app is a BIND MOUNT: it maps your local ./app directory to /app
+    # inside the container. When you edit a file locally, the change is
+    # immediately visible inside the container. Combined with uvicorn's
+    # --reload flag, the server restarts automatically within ~1 second.
+    #
+    # This is a development-only pattern. In production, code is COPY'd
+    # into the image for immutability and security.
+    volumes:
+      - ./app:/app
+
+    # Environment variables injected into the container.
+    #
+    # These override defaults in config.py. Note how database and Redis
+    # hosts use Docker service names ("db", "redis") — Docker's internal
+    # DNS resolves these to the correct container IPs.
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgres@db:5432/fastapi_demo
+      - REDIS_URL=redis://redis:6379/0
+      - APP_ENV=development
+      - LOG_LEVEL=DEBUG
+      - DEBUG=true
+
+    # Dependency management with health check conditions.
+    #
+    # depends_on with condition: service_healthy means:
+    #   "Don't start the API until the DB and Redis health checks pass"
+    #
+    # This is CRITICAL. Without the health condition, Docker would start
+    # the API as soon as the DB container is RUNNING — but PostgreSQL
+    # takes several seconds to initialize. The API would crash on startup
+    # trying to connect to a database that's still initializing.
+    #
+    # Compare:
+    #   depends_on: [db]                         # Only waits for container start
+    #   depends_on: { db: { condition: ... } }   # Waits for health check
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+    # Connect to our custom network (see networks section below).
+    networks:
+      - app_network
+
+    # Restart policy for development.
+    # "unless-stopped" means: restart if the container crashes, but don't
+    # restart if it was manually stopped (docker compose stop).
+    # This is helpful in dev because syntax errors can crash uvicorn,
+    # and auto-restart lets you fix the error and have it pick back up.
+    restart: unless-stopped
+
+  # ===========================================================================
+  # PostgreSQL Database
+  # ===========================================================================
+  # A production-grade relational database running in a container.
+  # Data is persisted via a Docker named volume, so it survives container
+  # restarts and rebuilds.
+  #
+  # Using postgres:16-alpine for:
+  # - PostgreSQL 16 (latest stable, with performance improvements)
+  # - Alpine Linux base (much smaller image: ~80MB vs ~400MB for Debian)
+  # ===========================================================================
+  db:
+    # Official PostgreSQL image from Docker Hub.
+    # Always pin to a specific major version. Never use "latest" — it can
+    # change PostgreSQL versions without warning, potentially breaking
+    # your application.
+    image: postgres:16-alpine
+
+    container_name: fastapi_demo_db
+
+    # PostgreSQL configuration via environment variables.
+    # The official postgres image reads these to set up the database:
+    #
+    # POSTGRES_USER: Superuser name (default: postgres)
+    # POSTGRES_PASSWORD: Superuser password (REQUIRED, no default)
+    # POSTGRES_DB: Database to create on first run (default: same as user)
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=fastapi_demo
+
+    # Named volume for data persistence.
+    #
+    # /var/lib/postgresql/data is where PostgreSQL stores its data files.
+    # By mapping a named volume here, the data persists even when the
+    # container is destroyed and recreated (e.g., docker compose down && up).
+    #
+    # Without this volume, ALL DATA IS LOST when the container stops.
+    # Named volumes are stored in Docker's storage directory and managed
+    # by Docker — you don't need to worry about the host path.
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+    # Expose PostgreSQL port to the host for direct access with tools
+    # like psql, pgAdmin, DBeaver, etc.
+    #
+    # In production, you would NOT expose this port — the database should
+    # only be reachable from the application containers via the internal network.
+    ports:
+      - "5432:5432"
+
+    # Health check for PostgreSQL.
+    #
+    # pg_isready is a utility included in the PostgreSQL image that checks
+    # if the server is accepting connections. This is more reliable than
+    # a TCP port check because PostgreSQL might be listening on the port
+    # but still running recovery/initialization.
+    #
+    # -U postgres: Check as the postgres user
+    # interval: 5s: Check every 5 seconds (frequent for fast dev startup)
+    # timeout: 5s: Fail if pg_isready doesn't respond within 5 seconds
+    # retries: 5: Mark unhealthy after 5 consecutive failures
+    # start_period: 10s: Give PostgreSQL 10 seconds to start before
+    #   counting failures (avoids false unhealthy during init)
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+    networks:
+      - app_network
+
+    restart: unless-stopped
+
+  # ===========================================================================
+  # Redis Cache
+  # ===========================================================================
+  # Redis is used as a caching layer to reduce database load.
+  # In development, data loss on restart is acceptable (it's just a cache).
+  #
+  # Using redis:7-alpine for:
+  # - Redis 7 (latest stable, with ACL improvements)
+  # - Alpine Linux base (~30MB image)
+  # ===========================================================================
+  redis:
+    image: redis:7-alpine
+
+    container_name: fastapi_demo_redis
+
+    # Redis command with memory limit.
+    # --maxmemory 256mb: Limit Redis to 256MB (prevents it from consuming
+    #   all available memory on your development machine).
+    # --maxmemory-policy allkeys-lru: When memory limit is reached, evict
+    #   the least recently used keys. This is the right policy for a cache
+    #   (as opposed to noeviction, which returns errors when full).
+    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru
+
+    # Expose Redis port for direct access with redis-cli or Redis GUI tools.
+    ports:
+      - "6379:6379"
+
+    # Named volume for Redis persistence (optional for development).
+    # Redis can persist data to disk (RDB snapshots, AOF logs), but for
+    # a development cache, persistence is optional. We include it here
+    # so cached data survives docker compose restart.
+    volumes:
+      - redis_data:/data
+
+    # Redis health check using the PING command.
+    # Redis responds with PONG when healthy.
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+    networks:
+      - app_network
+
+    restart: unless-stopped
+
+  # ===========================================================================
+  # Adminer — Database Management UI
+  # ===========================================================================
+  # Adminer (formerly phpMinAdmin) is a lightweight database management tool.
+  # It provides a web UI for viewing tables, running queries, and managing
+  # the database without installing any client tools.
+  #
+  # Access at: http://localhost:8080
+  # Login with:
+  #   System: PostgreSQL
+  #   Server: db (Docker service name)
+  #   Username: postgres
+  #   Password: postgres
+  #   Database: fastapi_demo
+  #
+  # This is a DEVELOPMENT-ONLY service. Never expose a database management
+  # UI in production.
+  # ===========================================================================
+  adminer:
+    image: adminer:latest
+
+    container_name: fastapi_demo_adminer
+
+    ports:
+      - "8080:8080"
+
+    # Adminer needs access to the database, so it must be on the same network.
+    networks:
+      - app_network
+
+    # Adminer depends on the database being available.
+    depends_on:
+      db:
+        condition: service_healthy
+
+    restart: unless-stopped
+
+
+# =============================================================================
+# Named Volumes
+# =============================================================================
+# Named volumes are Docker-managed storage that persists across container
+# lifecycle events (stop, start, restart, rebuild).
+#
+# Key characteristics:
+# - Stored in Docker's storage directory (usually /var/lib/docker/volumes/)
+# - Managed by Docker — no need to specify host paths
+# - Survive `docker compose down` (destroyed only with `docker compose down -v`)
+# - Can be backed up with `docker volume` commands
+# - Better performance than bind mounts on macOS and Windows
+#
+# vs. Bind Mounts (./host/path:/container/path):
+# - Bind mounts map a HOST directory into the container
+# - Good for development (code editing), bad for data (performance, portability)
+# - Named volumes are preferred for data persistence
+# =============================================================================
+volumes:
+  # PostgreSQL data directory. Contains all database files, WAL logs, etc.
+  # Destroying this volume (docker compose down -v) DELETES ALL DATA.
+  postgres_data:
+    name: fastapi_demo_postgres_data
+
+  # Redis data directory. Contains RDB snapshots if persistence is enabled.
+  # Losing this is fine — Redis is used as a cache, not primary storage.
+  redis_data:
+    name: fastapi_demo_redis_data
+
+
+# =============================================================================
+# Networks
+# =============================================================================
+# Custom networks provide:
+# 1. DNS resolution: Services can reach each other by name (e.g., "db", "redis")
+# 2. Isolation: Our services can't accidentally communicate with containers
+#    from other Compose projects
+# 3. Security: Only services on this network can communicate with each other
+#
+# The "bridge" driver creates an isolated network on the Docker host.
+# This is the default and most common driver for single-host deployments.
+#
+# Without a custom network, Compose creates a default network automatically.
+# We define one explicitly for clarity and to give it a meaningful name.
+# =============================================================================
+networks:
+  app_network:
+    name: fastapi_demo_network
+    driver: bridge

@@ -1,0 +1,177 @@
+// =====================================================================
+// Protocol Buffer Definition — Inventory Service
+// =====================================================================
+//
+// This .proto file defines the contract between Service A (client) and
+// Service C (server) for inventory operations. It specifies:
+//   1. The SERVICE (InventoryService) — what RPCs are available
+//   2. The MESSAGES — the data structures for requests and responses
+//
+// Protocol Buffers (protobuf) is Google's language-neutral serialization
+// format. From this single .proto file, we can generate client/server
+// code in Python, Go, Java, C++, Rust, and many other languages.
+//
+// Why protobuf over JSON?
+//   - 10x smaller: Binary encoding vs text encoding
+//   - 10x faster: No parsing of text/whitespace/quotes
+//   - Type-safe: Compiler catches schema mismatches
+//   - Evolvable: Add fields without breaking existing clients
+//
+// To generate Python code from this file:
+//   python -m grpc_tools.protoc \
+//     --proto_path=proto \
+//     --python_out=proto \
+//     --grpc_python_out=proto \
+//     proto/inventory.proto
+//
+// This generates two files:
+//   - inventory_pb2.py      → Message classes (StockRequest, StockResponse, etc.)
+//   - inventory_pb2_grpc.py → Service stubs (InventoryServiceStub, InventoryServiceServicer)
+// =====================================================================
+
+// Specify the protobuf syntax version.
+// "proto3" is the latest version (2016+). Use it for all new projects.
+// "proto2" is the legacy version — has required fields and different defaults.
+syntax = "proto3";
+
+// Package name — prevents naming collisions when multiple .proto files
+// are used together. In Python, this becomes a module prefix.
+// Convention: use reverse domain notation (com.example.inventory).
+package inventory;
+
+// ─────────────────────────────────────────────────────────────────────
+// Service Definition
+// ─────────────────────────────────────────────────────────────────────
+// A service defines the RPC methods that clients can call.
+// Each RPC has exactly one request message and one response message.
+//
+// RPC Types:
+//   Unary:              rpc Method(Request) returns (Response);
+//   Server Streaming:   rpc Method(Request) returns (stream Response);
+//   Client Streaming:   rpc Method(stream Request) returns (Response);
+//   Bidirectional:      rpc Method(stream Request) returns (stream Response);
+// ─────────────────────────────────────────────────────────────────────
+
+service InventoryService {
+  // ── CheckStock ──
+  // Unary RPC: Check the current stock level for a product.
+  // This is the gRPC equivalent of: GET /inventory/{product_id}/stock
+  //
+  // Called by Service A when:
+  //   - A client queries product availability
+  //   - An order needs stock verification before processing
+  //
+  // Performance: ~0.1ms per call (in-memory lookup)
+  // vs REST equivalent: ~1-5ms (JSON parsing overhead)
+  rpc CheckStock(StockRequest) returns (StockResponse);
+
+  // ── UpdateStock ──
+  // Unary RPC: Adjust the stock quantity for a product.
+  // This is the gRPC equivalent of: PATCH /inventory/{product_id}/stock
+  //
+  // Called by Service A after order creation to decrement stock.
+  // quantity_change can be positive (restock) or negative (sold).
+  rpc UpdateStock(UpdateStockRequest) returns (StockResponse);
+
+  // ── GetProduct ──
+  // Unary RPC: Get complete product details.
+  // This is the gRPC equivalent of: GET /products/{product_id}
+  //
+  // Returns full product information including name, description,
+  // price, and current stock level.
+  rpc GetProduct(ProductRequest) returns (ProductResponse);
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Message Definitions
+// ─────────────────────────────────────────────────────────────────────
+// Messages are the data structures exchanged between client and server.
+// Each field has:
+//   - A TYPE (string, int32, double, bool, etc.)
+//   - A NAME (snake_case by convention)
+//   - A FIELD NUMBER (unique within the message, used for binary encoding)
+//
+// Field Numbers:
+//   - Numbers 1-15 use 1 byte for the tag (use for frequently-used fields)
+//   - Numbers 16-2047 use 2 bytes
+//   - NEVER change or reuse field numbers (breaks backward compatibility)
+//   - You CAN add new fields (old clients ignore unknown fields)
+//   - You CAN remove fields (old field numbers become reserved)
+//
+// Default Values (proto3):
+//   - string: "" (empty string)
+//   - int32/int64: 0
+//   - float/double: 0.0
+//   - bool: false
+//   - message: null/None
+//   - Fields with default values are NOT serialized (saves bandwidth)
+// ─────────────────────────────────────────────────────────────────────
+
+// ── Stock Check Request ──
+// Sent by the client to check stock for a specific product.
+message StockRequest {
+  // The unique identifier for the product.
+  // Example: "prod-1", "SKU-12345"
+  string product_id = 1;
+}
+
+// ── Stock Update Request ──
+// Sent by the client to adjust stock levels.
+message UpdateStockRequest {
+  // The product to update.
+  string product_id = 1;
+
+  // The quantity to add or subtract.
+  // Positive values increase stock (e.g., +10 for restocking).
+  // Negative values decrease stock (e.g., -2 when an order is placed).
+  int32 quantity_change = 2;
+}
+
+// ── Stock Response ──
+// Returned by CheckStock and UpdateStock RPCs.
+// Contains the current stock state after the operation.
+message StockResponse {
+  // The product ID (echoed back for confirmation).
+  string product_id = 1;
+
+  // The product's display name.
+  string product_name = 2;
+
+  // Current quantity in stock (after any update).
+  int32 quantity = 3;
+
+  // Whether the product is considered "in stock" (quantity > 0).
+  // This is a convenience field — the client could compute this
+  // from quantity, but having it in the response simplifies client logic.
+  bool in_stock = 4;
+}
+
+// ── Product Request ──
+// Sent by the client to get full product details.
+message ProductRequest {
+  // The unique identifier for the product.
+  string product_id = 1;
+}
+
+// ── Product Response ──
+// Full product details returned by GetProduct RPC.
+message ProductResponse {
+  // The unique product identifier.
+  string product_id = 1;
+
+  // Human-readable product name.
+  string product_name = 2;
+
+  // Detailed product description.
+  string description = 3;
+
+  // Price in USD (use string or integer cents in production
+  // to avoid floating-point precision issues).
+  double price = 4;
+
+  // Current quantity in stock.
+  int32 quantity = 5;
+
+  // Whether the product is in stock.
+  bool in_stock = 6;
+}

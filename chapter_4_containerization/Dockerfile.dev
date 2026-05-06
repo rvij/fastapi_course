@@ -1,0 +1,112 @@
+# =============================================================================
+# DEVELOPMENT DOCKERFILE
+# =============================================================================
+#
+# This Dockerfile is optimized for DEVELOPMENT, not production. The priorities
+# are completely different:
+#
+# PRODUCTION priorities:       DEVELOPMENT priorities:
+#   ✓ Minimal image size         ✓ Fast rebuilds
+#   ✓ Security (non-root)        ✓ Hot-reload on code changes
+#   ✓ No debug tools             ✓ Debug tools available
+#   ✓ Immutable artifact         ✓ Volume-mounted code
+#   ✓ Multi-stage build          ✓ Single stage (simpler)
+#
+# Key differences from Dockerfile (production):
+# 1. Single stage — no need to minimize size during development
+# 2. Dev dependencies installed (pytest, debugpy, etc.)
+# 3. Code is NOT copied — it's mounted via a Docker Compose volume
+# 4. Debug port (5678) exposed for remote debugging
+# 5. Hot-reload enabled via uvicorn --reload
+# 6. Runs as root for convenience (acceptable in local dev)
+# =============================================================================
+
+# Use the same base as production for consistency. Using a different Python
+# version between dev and prod is a recipe for "works on my machine" bugs.
+FROM python:3.12-slim
+
+# Metadata label to distinguish this image from production.
+LABEL stage=development
+LABEL description="Development image for FastAPI Containerization Demo"
+
+# Install system dependencies including tools useful for development:
+#
+# gcc, libpq-dev, python3-dev: Build dependencies for Python packages
+# curl: For testing endpoints from inside the container
+# postgresql-client: Provides psql CLI for debugging database issues
+#                    (e.g., `docker compose exec api psql -h db -U postgres`)
+# vim: For quick file edits inside the container during debugging
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        gcc \
+        libpq-dev \
+        python3-dev \
+        curl \
+        postgresql-client \
+        vim \
+    && rm -rf /var/lib/apt/lists/*
+
+# Set the working directory.
+WORKDIR /app
+
+# Copy and install requirements. Even though code is mounted via volume,
+# we install dependencies in the IMAGE so they persist across container
+# restarts. The volume mount overlays /app with your local code, but the
+# installed packages live in /usr/local/lib/python3.12/site-packages/
+# (outside the mount point), so they're unaffected.
+COPY app/requirements.txt /tmp/requirements.txt
+
+# Install production dependencies.
+# --no-cache-dir saves ~50MB of pip cache we'll never use.
+RUN pip install --no-cache-dir -r /tmp/requirements.txt
+
+# Install development-only dependencies.
+# These are NOT in requirements.txt because they should never be in production.
+#
+# pytest + pytest-asyncio: Testing framework with async support
+# pytest-cov: Code coverage reporting
+# debugpy: Microsoft's debug adapter for VS Code remote debugging
+# httpx: Async HTTP client for testing (also used by TestClient)
+# ruff: Fast Python linter/formatter (replaces flake8, black, isort)
+RUN pip install --no-cache-dir \
+    pytest==8.3.0 \
+    pytest-asyncio==0.24.0 \
+    pytest-cov==5.0.0 \
+    debugpy==1.8.0 \
+    ruff==0.6.0
+
+# Set Python environment variables for development.
+#
+# PYTHONDONTWRITEBYTECODE=1: Skip .pyc files (source changes frequently in dev)
+# PYTHONUNBUFFERED=1: See print() output immediately in docker compose logs
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+# Expose the application port AND the debug port.
+#
+# Port 8000: The FastAPI application (uvicorn)
+# Port 5678: debugpy remote debugger
+#
+# To attach VS Code's debugger to the container:
+# 1. Add debugpy.listen(("0.0.0.0", 5678)) to your app
+# 2. In VS Code, create a "Remote Attach" debug configuration
+# 3. Set host to "localhost" and port to 5678
+# 4. Start debugging — breakpoints work on your local code!
+EXPOSE 8000 5678
+
+# The command for development: uvicorn with hot-reload.
+#
+# --reload: Watch for file changes and restart automatically.
+#   This works because our code is volume-mounted from the host.
+#   When you edit a file locally, the change is immediately visible
+#   inside the container (via the bind mount), and uvicorn detects
+#   the change and restarts within ~1 second.
+#
+# --reload-dir /app: Only watch the /app directory for changes.
+#   Without this, uvicorn watches the entire filesystem, which can
+#   cause unnecessary restarts from changes in /tmp or other dirs.
+#
+# --host 0.0.0.0: Listen on all interfaces (required in containers).
+#
+# --log-level debug: Maximum log verbosity for development.
+CMD ["uvicorn", "main:app", "--reload", "--reload-dir", "/app", "--host", "0.0.0.0", "--port", "8000", "--log-level", "debug"]

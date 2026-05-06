@@ -1,0 +1,99 @@
+# =====================================================================
+# Service B — Order Service Deployment
+# =====================================================================
+#
+# This Deployment runs the Order Service (FastAPI REST API).
+# It's an INTERNAL service — only accessible within the cluster
+# via its ClusterIP Service (service-b-service.yaml).
+#
+# Traffic flow:
+#   Service A Pod → ClusterIP Service (service-b:8000) → Service B Pod
+#
+# Key difference from Service A:
+#   - No external access (ClusterIP, not LoadBalancer)
+#   - Simpler configuration (no gRPC, no circuit breaker settings)
+#   - Same rolling update strategy for zero-downtime deployments
+# =====================================================================
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: service-b
+  namespace: fastapi-mastery
+  labels:
+    app: service-b
+    app.kubernetes.io/name: service-b
+    app.kubernetes.io/component: order-service
+    app.kubernetes.io/part-of: fastapi-mastery
+spec:
+  # 2 replicas for high availability.
+  # If one Pod fails, the other continues serving requests.
+  replicas: 2
+
+  selector:
+    matchLabels:
+      app: service-b
+
+  # Rolling update: zero-downtime deployments.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+
+  template:
+    metadata:
+      labels:
+        app: service-b
+        app.kubernetes.io/name: service-b
+        app.kubernetes.io/component: order-service
+    spec:
+      terminationGracePeriodSeconds: 30
+
+      containers:
+        - name: service-b
+          image: service-b-orders:latest
+          imagePullPolicy: Never  # Change to Always for production
+
+          ports:
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+
+          # Service B only needs minimal configuration.
+          # No need for ConfigMap/Secret refs unless it connects to a DB.
+          env:
+            - name: LOG_LEVEL
+              value: "INFO"
+
+          # Resource allocation for a simple REST API.
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "300m"
+              memory: "256Mi"
+
+          # Liveness probe: Is the process alive?
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+
+          # Readiness probe: Can this Pod handle requests?
+          # For this simple service, liveness and readiness use the same endpoint.
+          # In a real service with DB dependencies, readiness would also check
+          # the database connection.
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 3
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3

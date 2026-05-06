@@ -1,0 +1,226 @@
+# =============================================================================
+# Chapter 6: Observability — Docker Compose Stack
+# =============================================================================
+#
+# This file defines the complete observability stack:
+#
+#   ┌──────┐     ┌───────────────┐     ┌────────┐
+#   │  API │────▶│ OTel Collector │────▶│ Jaeger │  (traces)
+#   └──────┘     └───────┬───────┘     └────────┘
+#                        │
+#                        ▼
+#                  ┌────────────┐     ┌─────────┐
+#                  │ Prometheus │◀───│ Grafana │  (dashboards)
+#                  └────────────┘     └─────────┘
+#
+# SERVICES:
+#   1. api             — Your FastAPI application
+#   2. otel-collector   — Receives, processes, and exports telemetry
+#   3. jaeger           — Trace visualization UI
+#   4. prometheus       — Metrics storage and querying
+#   5. grafana          — Dashboards and visualization
+#
+# USAGE:
+#   docker-compose up -d         # Start everything
+#   docker-compose logs -f api   # Watch API logs (structured JSON)
+#   docker-compose down          # Stop everything
+#
+# PORTS:
+#   8000  — API (FastAPI + Swagger UI)
+#   16686 — Jaeger UI (trace visualization)
+#   9090  — Prometheus UI (metrics querying)
+#   3000  — Grafana (dashboards, default login: admin/admin)
+#   4317  — OTel Collector gRPC (for OTLP)
+#   4318  — OTel Collector HTTP (for OTLP)
+#   8889  — OTel Collector Prometheus metrics endpoint
+# =============================================================================
+
+services:
+  # ===========================================================================
+  # API — Your FastAPI Application
+  # ===========================================================================
+  # This is the application you're instrumenting. It sends telemetry to the
+  # OTel Collector via OTLP (gRPC on port 4317).
+  # ===========================================================================
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    # If you don't have a Dockerfile, use the Python image directly:
+    # image: python:3.12-slim
+    # command: >
+    #   bash -c "pip install -r requirements.txt &&
+    #            uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    ports:
+      - "8000:8000"
+    environment:
+      # Application configuration
+      - ENVIRONMENT=production
+      - LOG_LEVEL=INFO
+      - LOG_SAMPLE_RATE=1.0
+
+      # OpenTelemetry configuration
+      # Point to the OTel Collector (which runs in the same Docker network).
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
+      - OTEL_SERVICE_NAME=fastapi-observability-demo
+      - SERVICE_VERSION=0.1.0
+    depends_on:
+      - otel-collector
+    networks:
+      - observability
+    # Health check — Docker's built-in health check (separate from K8s probes).
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # ===========================================================================
+  # OpenTelemetry Collector
+  # ===========================================================================
+  # The Collector is the central hub for all telemetry data. It:
+  #   1. Receives spans and metrics from the API via OTLP
+  #   2. Processes them (batching, memory limiting)
+  #   3. Exports traces to Jaeger and metrics to Prometheus
+  #
+  # Why use a Collector instead of exporting directly from the app?
+  #   - Decoupling: Change backends without changing app code
+  #   - Buffering: If Jaeger is down, Collector can buffer and retry
+  #   - Processing: Sampling, filtering, enrichment
+  #   - Fan-out: Send to multiple backends from one pipeline
+  # ===========================================================================
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.104.0
+    command: ["--config=/etc/otel-collector-config.yaml"]
+    volumes:
+      # Mount the collector config file.
+      - ./otel-collector-config.yaml:/etc/otel-collector-config.yaml:ro
+    ports:
+      # OTLP gRPC receiver — the API sends telemetry here.
+      - "4317:4317"
+      # OTLP HTTP receiver — alternative to gRPC.
+      - "4318:4318"
+      # Prometheus metrics endpoint — Prometheus scrapes this.
+      - "8889:8889"
+    depends_on:
+      - jaeger
+    networks:
+      - observability
+
+  # ===========================================================================
+  # Jaeger — Trace Visualization
+  # ===========================================================================
+  # Jaeger provides a UI for viewing distributed traces. It shows:
+  #   - Service dependency graph
+  #   - Trace search and filtering
+  #   - Span waterfall diagrams
+  #   - Span details (attributes, events, exceptions)
+  #
+  # We use "all-in-one" which includes the collector, query, and UI in one process.
+  # In production, you'd use separate components for scalability.
+  # ===========================================================================
+  jaeger:
+    image: jaegertracing/all-in-one:1.58
+    ports:
+      # Jaeger UI — open this in your browser to view traces.
+      - "16686:16686"
+      # Jaeger collector gRPC — receives traces from the OTel Collector.
+      - "14250:14250"
+    environment:
+      # Store traces in memory (fine for development).
+      # In production, use Elasticsearch, Cassandra, or Kafka.
+      - COLLECTOR_OTLP_ENABLED=true
+    networks:
+      - observability
+
+  # ===========================================================================
+  # Prometheus — Metrics Storage and Querying
+  # ===========================================================================
+  # Prometheus is a time-series database for metrics. It:
+  #   - Scrapes metrics from targets at regular intervals (pull-based)
+  #   - Stores them efficiently as time-series data
+  #   - Provides PromQL for querying (rate, histogram_quantile, etc.)
+  #   - Powers alerting rules
+  #
+  # Prometheus PULLS metrics (scrapes endpoints), which is different from
+  # OTel's PUSH model. The OTel Collector bridges this gap by exposing
+  # a Prometheus-compatible /metrics endpoint.
+  # ===========================================================================
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    volumes:
+      # Mount the Prometheus config file.
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      # Persist metrics data across container restarts.
+      - prometheus-data:/prometheus
+    ports:
+      # Prometheus UI — open this to query metrics with PromQL.
+      - "9090:9090"
+    command:
+      # Enable the web UI and API.
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      # How long to retain metrics data (15 days is a good default).
+      - "--storage.tsdb.retention.time=15d"
+      # Enable remote write receiver (for OTel Collector to push metrics).
+      - "--web.enable-remote-write-receiver"
+    networks:
+      - observability
+
+  # ===========================================================================
+  # Grafana — Dashboards and Visualization
+  # ===========================================================================
+  # Grafana provides rich dashboards for both metrics (from Prometheus) and
+  # traces (from Jaeger). It can also:
+  #   - Correlate metrics with traces (click a spike → see traces)
+  #   - Set up alerts with notification channels
+  #   - Share dashboards with your team
+  #
+  # We auto-provision the Prometheus and Jaeger datasources so they're
+  # available immediately without manual configuration.
+  # ===========================================================================
+  grafana:
+    image: grafana/grafana:11.1.0
+    volumes:
+      # Auto-provision datasources (Prometheus + Jaeger).
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      # Persist dashboards and settings across container restarts.
+      - grafana-data:/var/lib/grafana
+    ports:
+      # Grafana UI — default login is admin/admin.
+      - "3000:3000"
+    environment:
+      # Disable the initial password change prompt for development.
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      # Allow anonymous access for easier development (disable in production!).
+      - GF_AUTH_ANONYMOUS_ENABLED=true
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
+    depends_on:
+      - prometheus
+      - jaeger
+    networks:
+      - observability
+
+# =============================================================================
+# NETWORKS
+# =============================================================================
+# All services share a single network so they can communicate by service name.
+# For example, the API reaches the Collector at "otel-collector:4317".
+# =============================================================================
+networks:
+  observability:
+    driver: bridge
+
+# =============================================================================
+# VOLUMES
+# =============================================================================
+# Named volumes persist data across container restarts.
+# Without these, you'd lose all metrics and dashboards every time
+# you run `docker-compose down && docker-compose up`.
+# =============================================================================
+volumes:
+  prometheus-data:
+    driver: local
+  grafana-data:
+    driver: local

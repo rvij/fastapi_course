@@ -1,0 +1,47 @@
+# =====================================================================
+# Service A — LoadBalancer Service (External Access)
+# =====================================================================
+#
+# This Service exposes the API Gateway to external traffic.
+# It's a LoadBalancer type, which means:
+#   - On cloud providers (AWS, GCP, Azure): A cloud load balancer is created
+#     automatically with a public IP address.
+#   - On Minikube: Use `minikube service service-a -n fastapi-mastery` to access.
+#   - On kind: Use port mappings configured in the kind cluster config.
+#
+# Traffic flow:
+#   Internet → Cloud Load Balancer → NodePort → ClusterIP → Pod
+#
+# For production with multiple services, consider using an Ingress instead
+# (see ingress.yaml) — it's more cost-effective than one LB per service.
+#
+# Service → Pod connection:
+#   The Service uses the `selector` to find matching Pods.
+#   selector: { app: service-a } matches Pods with label { app: service-a }
+#   K8s watches for Pods matching this selector and keeps the endpoints updated.
+# =====================================================================
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: service-a
+  namespace: fastapi-mastery
+  labels:
+    app: service-a
+    app.kubernetes.io/name: service-a
+    app.kubernetes.io/component: api-gateway
+    app.kubernetes.io/part-of: fastapi-mastery
+spec:
+  # LoadBalancer: Creates an external load balancer (cloud provider dependent).
+  # For local development, this falls back to NodePort behavior.
+  type: LoadBalancer
+  selector:
+    # Route traffic to Pods with this label.
+    # Must match the labels in the Deployment's Pod template.
+    app: service-a
+  ports:
+    - name: http
+      protocol: TCP
+      port: 80          # The port the Service listens on (external).
+      targetPort: 8000  # The port on the Pod to forward to.
+      # nodePort: 30080  # Uncomment to specify a fixed NodePort (30000-32767).

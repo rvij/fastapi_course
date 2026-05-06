@@ -1,0 +1,36 @@
+# =====================================================================
+# Kubernetes Namespace — fastapi-mastery
+# =====================================================================
+#
+# A Namespace is a virtual cluster within a physical Kubernetes cluster.
+# It provides isolation and organization for resources.
+#
+# Why use a dedicated namespace?
+# 1. ISOLATION: Our resources don't conflict with other apps in the cluster.
+# 2. RESOURCE QUOTAS: We can limit CPU/memory for this entire namespace.
+# 3. RBAC: Access control policies can be scoped to this namespace.
+# 4. CLEANUP: `kubectl delete namespace fastapi-mastery` removes EVERYTHING.
+#
+# Resources in different namespaces can communicate via fully-qualified DNS:
+#   <service>.<namespace>.svc.cluster.local
+#
+# Resources in the SAME namespace can use just the service name:
+#   <service>  (e.g., "service-b", "service-c-grpc")
+#
+# Common namespace patterns:
+#   Per-environment:  dev, staging, production
+#   Per-team:         team-backend, team-frontend
+#   Per-application:  fastapi-mastery, payment-system
+# =====================================================================
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fastapi-mastery
+  labels:
+    # Labels are key-value pairs attached to resources.
+    # They're used for selection, filtering, and organization.
+    app.kubernetes.io/part-of: fastapi-mastery
+    app.kubernetes.io/managed-by: kubectl
+    # Standard K8s labels follow the app.kubernetes.io/ convention.
+    # See: https://kubernetes.io/docs/concepts/overview/working-with-objects/common-labels/

@@ -1,0 +1,89 @@
+# =============================================================================
+# Chapter 6: Observability — Grafana Datasource Provisioning
+# =============================================================================
+#
+# This file auto-provisions datasources in Grafana so they're available
+# immediately when the container starts — no manual configuration needed.
+#
+# PROVISIONING:
+# Grafana supports file-based provisioning for datasources, dashboards,
+# notification channels, and plugins. Files placed in /etc/grafana/provisioning/
+# are read at startup and applied automatically.
+#
+# WHY PROVISION?
+#   - Reproducible: Anyone who runs `docker-compose up` gets the same setup
+#   - Version-controlled: Datasource config lives in your repo, not in a UI
+#   - Automated: No manual clicks needed after deployment
+#   - Consistent: Dev, staging, and prod can use the same config structure
+#
+# DATASOURCES CONFIGURED:
+#   1. Prometheus — for metrics queries (PromQL)
+#   2. Jaeger — for trace queries and trace-to-log correlation
+# =============================================================================
+
+apiVersion: 1
+
+# =============================================================================
+# DATASOURCES
+# =============================================================================
+datasources:
+
+  # ---------------------------------------------------------------------------
+  # Prometheus — Metrics
+  # ---------------------------------------------------------------------------
+  # Used for:
+  #   - PromQL queries: rate(http_requests_total[5m])
+  #   - Dashboard panels: latency graphs, error rate charts
+  #   - Alerting: p99 latency > 500ms
+  #
+  # Grafana connects to Prometheus's HTTP API to execute PromQL queries
+  # and retrieve time-series data for visualization.
+  # ---------------------------------------------------------------------------
+  - name: Prometheus
+    type: prometheus
+    # Default datasource: when creating a new panel, Prometheus is pre-selected.
+    isDefault: true
+    # Access mode: "proxy" means Grafana's backend makes the request to Prometheus.
+    # "direct" would have the browser connect directly (doesn't work in Docker).
+    access: proxy
+    # URL where Grafana can reach Prometheus. Uses the Docker service name.
+    url: http://prometheus:9090
+    # JSON data for datasource-specific settings.
+    jsonData:
+      # Default scrape interval — should match your Prometheus config.
+      timeInterval: "15s"
+      # Enable exemplars — these link metric data points to specific traces.
+      # When you see a latency spike, you can click to see the actual trace.
+      exemplarTraceIdDestinations:
+        - name: traceID
+          datasourceUid: jaeger
+    # Don't allow users to modify this datasource from the UI.
+    # Changes should be made in this file and redeployed.
+    editable: false
+
+  # ---------------------------------------------------------------------------
+  # Jaeger — Traces
+  # ---------------------------------------------------------------------------
+  # Used for:
+  #   - Searching traces by service, operation, duration, tags
+  #   - Viewing trace waterfalls (span trees)
+  #   - Inspecting span attributes, events, and exceptions
+  #   - Trace-to-log correlation (if configured)
+  #
+  # Grafana connects to Jaeger's Query API to search and retrieve traces.
+  # ---------------------------------------------------------------------------
+  - name: Jaeger
+    type: jaeger
+    uid: jaeger
+    access: proxy
+    # URL where Grafana can reach Jaeger's query API.
+    url: http://jaeger:16686
+    editable: false
+    jsonData:
+      # Enable trace-to-log correlation.
+      # When viewing a trace, Grafana can show related log entries.
+      tracesToLogs:
+        # If you have a Loki datasource, you can link traces to logs here.
+        # For now, this demonstrates the configuration structure.
+        datasourceUid: ""
+        tags: ["service.name"]

@@ -1,0 +1,114 @@
+# =============================================================================
+# Chapter 6: Observability — Prometheus Configuration
+# =============================================================================
+#
+# Prometheus is a time-series database that PULLS (scrapes) metrics from
+# targets at regular intervals. This is different from OpenTelemetry's PUSH
+# model where the application sends metrics to the Collector.
+#
+# HOW SCRAPING WORKS:
+#
+#   1. Prometheus reads this config to learn about scrape targets
+#   2. Every `scrape_interval`, it sends an HTTP GET to each target's /metrics
+#   3. The target returns metrics in Prometheus exposition format
+#   4. Prometheus stores the metrics as time-series data
+#   5. You query with PromQL: rate(http_requests_total[5m])
+#
+# WHY PULL-BASED?
+#   - Prometheus can detect if a target is DOWN (scrape fails)
+#   - No need for targets to know about Prometheus (loose coupling)
+#   - Prometheus controls the scrape rate (prevents targets from overwhelming it)
+#   - Service discovery integrates naturally (K8s, Consul, DNS)
+#
+# IN THIS SETUP:
+#   We scrape TWO targets:
+#   1. The OTel Collector's Prometheus exporter (port 8889) — for app metrics
+#   2. The OTel Collector's internal metrics (port 8888) — for Collector health
+# =============================================================================
+
+# Global configuration — applies to all scrape jobs unless overridden.
+global:
+  # How often Prometheus scrapes targets.
+  # 15s is a good default. Lower = more granularity but more storage.
+  # Higher = less storage but coarser time resolution.
+  # Don't go below 5s unless you have a specific need (and the storage budget).
+  scrape_interval: 15s
+
+  # How long to wait for a scrape response before giving up.
+  # Should be less than scrape_interval. If a target is consistently slow,
+  # investigate why rather than increasing this timeout.
+  scrape_timeout: 10s
+
+  # How often to evaluate alerting rules (if you have any).
+  evaluation_interval: 15s
+
+# =============================================================================
+# SCRAPE CONFIGS
+# =============================================================================
+# Each scrape_config defines a set of targets to scrape and how to scrape them.
+# =============================================================================
+scrape_configs:
+
+  # ---------------------------------------------------------------------------
+  # JOB: Prometheus self-monitoring
+  # ---------------------------------------------------------------------------
+  # Prometheus scrapes itself. This is useful for monitoring the monitoring
+  # system (meta-monitoring). You can alert if Prometheus is running low on
+  # storage or if scrape durations are too high.
+  # ---------------------------------------------------------------------------
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["localhost:9090"]
+        labels:
+          service: "prometheus"
+          environment: "development"
+
+  # ---------------------------------------------------------------------------
+  # JOB: Application metrics via OTel Collector
+  # ---------------------------------------------------------------------------
+  # The OTel Collector receives metrics from the FastAPI app via OTLP and
+  # exposes them in Prometheus format on port 8889.
+  #
+  # This is the bridge between OTel's push model and Prometheus's pull model:
+  #   App ──OTLP push──▶ Collector ──expose──▶ :8889/metrics ◀──scrape── Prometheus
+  #
+  # Metrics you'll see:
+  #   - otel_http_requests_total (counter)
+  #   - otel_http_request_duration_seconds (histogram)
+  #   - otel_http_active_requests (gauge)
+  #   - otel_orders_processed_total (counter)
+  #   - otel_order_amount_dollars (histogram)
+  # ---------------------------------------------------------------------------
+  - job_name: "otel-collector-app-metrics"
+    scrape_interval: 10s  # Override global: scrape app metrics more frequently.
+    static_configs:
+      - targets: ["otel-collector:8889"]
+        labels:
+          # Add labels to all metrics from this job.
+          # These labels appear in PromQL queries and Grafana dashboards.
+          service: "fastapi-observability-demo"
+          environment: "development"
+          source: "otel-collector"
+
+  # ---------------------------------------------------------------------------
+  # JOB: OTel Collector internal metrics
+  # ---------------------------------------------------------------------------
+  # The Collector itself exposes metrics about its own health:
+  #   - otelcol_receiver_accepted_spans: Spans received successfully
+  #   - otelcol_receiver_refused_spans: Spans rejected (e.g., malformed)
+  #   - otelcol_exporter_sent_spans: Spans exported to backends
+  #   - otelcol_exporter_failed_spans: Spans that failed to export
+  #   - otelcol_processor_batch_timeout_trigger_send: Batch timeout triggers
+  #
+  # These are useful for:
+  #   - Alerting if the Collector is dropping data
+  #   - Detecting if a backend is unreachable
+  #   - Capacity planning for the Collector
+  # ---------------------------------------------------------------------------
+  - job_name: "otel-collector-internal"
+    scrape_interval: 30s  # Internal metrics don't need frequent scraping.
+    static_configs:
+      - targets: ["otel-collector:8888"]
+        labels:
+          service: "otel-collector"
+          environment: "development"

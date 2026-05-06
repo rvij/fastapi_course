@@ -1,0 +1,126 @@
+# =====================================================================
+# Horizontal Pod Autoscaler (HPA) — Service A
+# =====================================================================
+#
+# The HPA automatically scales the number of Pod replicas based on
+# observed metrics (CPU, memory, or custom metrics).
+#
+# How it works:
+#   1. Metrics Server collects CPU/memory usage from each Pod.
+#   2. HPA controller checks metrics every 15 seconds (default).
+#   3. HPA computes desired replicas using the formula:
+#
+#      desiredReplicas = ceil(currentReplicas × (currentMetricValue / targetMetricValue))
+#
+#   4. Example:
+#      - 2 Pods running at 85% CPU average
+#      - Target: 70% CPU
+#      - Desired = ceil(2 × 85/70) = ceil(2.43) = 3 replicas
+#      - HPA scales up to 3 Pods
+#
+# Scale-up vs Scale-down behavior:
+#   - Scale UP: Happens quickly (within ~15-30 seconds)
+#   - Scale DOWN: Has a cooldown period (5 minutes by default) to prevent
+#     rapid scaling oscillation ("flapping")
+#
+# Prerequisites:
+#   - Metrics Server must be installed:
+#     kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+#   - On Minikube: minikube addons enable metrics-server
+#   - Pods MUST have resource requests defined (HPA uses them to
+#     calculate utilization percentage)
+#
+# Useful commands:
+#   kubectl get hpa -n fastapi-mastery              # Check HPA status
+#   kubectl describe hpa service-a-hpa -n fastapi-mastery  # Detailed info
+#   kubectl top pods -n fastapi-mastery             # See actual CPU/memory usage
+# =====================================================================
+
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: service-a-hpa
+  namespace: fastapi-mastery
+  labels:
+    app: service-a
+    app.kubernetes.io/name: service-a
+    app.kubernetes.io/part-of: fastapi-mastery
+spec:
+  # ─────────────────────────────────────────────────────────────────
+  # Target: Which Deployment to scale
+  # ─────────────────────────────────────────────────────────────────
+  # The HPA adjusts the `replicas` field of this Deployment.
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: service-a
+
+  # ─────────────────────────────────────────────────────────────────
+  # Replica Bounds
+  # ─────────────────────────────────────────────────────────────────
+  # minReplicas: Never scale below this (ensures high availability).
+  #   2 = Always have at least 2 Pods for redundancy.
+  #
+  # maxReplicas: Never scale above this (cost control + resource limits).
+  #   10 = Maximum 10 Pods even under extreme load.
+  minReplicas: 2
+  maxReplicas: 10
+
+  # ─────────────────────────────────────────────────────────────────
+  # Metrics: What to measure for scaling decisions
+  # ─────────────────────────────────────────────────────────────────
+  metrics:
+    # CPU-based scaling.
+    # Scale up when AVERAGE CPU across all Pods exceeds 70%.
+    # The percentage is relative to the `resources.requests.cpu` value
+    # in the Deployment (e.g., 70% of 100m = 70m).
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+
+    # Memory-based scaling (optional, uncomment if needed).
+    # Be careful with memory-based scaling — memory usage often doesn't
+    # decrease when load decreases (e.g., Python's memory allocator
+    # doesn't always return memory to the OS).
+    # - type: Resource
+    #   resource:
+    #     name: memory
+    #     target:
+    #       type: Utilization
+    #       averageUtilization: 80
+
+  # ─────────────────────────────────────────────────────────────────
+  # Scaling Behavior (Fine-tuning)
+  # ─────────────────────────────────────────────────────────────────
+  # Controls how fast the HPA scales up and down.
+  # This prevents aggressive scaling that could destabilize the system.
+  behavior:
+    # Scale UP: Allow rapid scaling to handle traffic spikes.
+    scaleUp:
+      # stabilizationWindowSeconds: Wait this long before scaling up
+      # after a previous scaling event. Prevents oscillation.
+      stabilizationWindowSeconds: 30
+      policies:
+        # Allow adding up to 4 Pods at once.
+        - type: Pods
+          value: 4
+          periodSeconds: 60
+        # Or scale up by 100% of current replicas (whichever is higher).
+        - type: Percent
+          value: 100
+          periodSeconds: 60
+      selectPolicy: Max  # Use the policy that results in the most change.
+
+    # Scale DOWN: Be conservative to avoid premature scale-down.
+    scaleDown:
+      # Wait 5 minutes before scaling down (prevents flapping).
+      stabilizationWindowSeconds: 300
+      policies:
+        # Remove at most 1 Pod per minute.
+        - type: Pods
+          value: 1
+          periodSeconds: 60
+      selectPolicy: Min  # Use the policy that results in the least change.

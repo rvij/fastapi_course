@@ -1,0 +1,48 @@
+# =====================================================================
+# Service B — ClusterIP Service (Internal Only)
+# =====================================================================
+#
+# ClusterIP is the DEFAULT Service type in Kubernetes.
+# It creates an internal-only virtual IP that load-balances across Pods.
+#
+# Accessible via DNS:
+#   Within same namespace:  http://service-b:8000
+#   Across namespaces:      http://service-b.fastapi-mastery.svc.cluster.local:8000
+#
+# NOT accessible from outside the cluster.
+# All external traffic goes through Service A (the gateway).
+#
+# How ClusterIP load balancing works:
+#   1. CoreDNS resolves "service-b" to the ClusterIP (e.g., 10.96.0.5)
+#   2. kube-proxy intercepts traffic to the ClusterIP
+#   3. kube-proxy forwards to one of the backend Pods (round-robin)
+#   4. The Pod processes the request and responds
+#
+# Load balancing modes (configured per-cluster):
+#   - iptables (default): Random Pod selection, low overhead
+#   - IPVS: Round-robin, least connections, etc. More features.
+# =====================================================================
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: service-b
+  namespace: fastapi-mastery
+  labels:
+    app: service-b
+    app.kubernetes.io/name: service-b
+    app.kubernetes.io/component: order-service
+    app.kubernetes.io/part-of: fastapi-mastery
+spec:
+  # ClusterIP: Internal-only service (default type).
+  type: ClusterIP
+  selector:
+    # Route traffic to Pods with label "app: service-b".
+    app: service-b
+  ports:
+    - name: http
+      protocol: TCP
+      port: 8000        # Port the Service listens on.
+      targetPort: 8000  # Port on the Pod.
+      # When port == targetPort, you can omit targetPort.
+      # We include it explicitly for clarity.

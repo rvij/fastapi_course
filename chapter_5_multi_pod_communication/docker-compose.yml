@@ -1,0 +1,170 @@
+# =====================================================================
+# Docker Compose — Local Multi-Service Testing
+# =====================================================================
+#
+# This file lets you run all three services locally WITHOUT Kubernetes.
+# It's perfect for development and quick testing.
+#
+# Docker Compose simulates the Kubernetes networking environment:
+#   - Each service gets a DNS name matching its Kubernetes Service name.
+#   - Services can communicate using the same DNS names as in K8s.
+#   - Ports are mapped to your host machine for easy access.
+#
+# The key insight: We use the SAME service names as our K8s Services
+# so the application code works identically in both environments.
+#
+# Kubernetes DNS:  http://service-b:8000  (resolves via CoreDNS)
+# Compose DNS:     http://service-b:8000  (resolves via Docker DNS)
+#
+# Usage:
+#   # Start all services:
+#   docker-compose up --build
+#
+#   # Start in background:
+#   docker-compose up --build -d
+#
+#   # View logs:
+#   docker-compose logs -f service-a
+#
+#   # Stop all services:
+#   docker-compose down
+#
+#   # Stop and remove volumes:
+#   docker-compose down -v
+#
+# Test endpoints:
+#   curl http://localhost:8000/health
+#   curl http://localhost:8000/api/orders
+#   curl http://localhost:8000/api/inventory/prod-1
+#   curl http://localhost:8000/api/products/prod-1
+#   curl -X POST http://localhost:8000/api/orders \
+#     -H "Content-Type: application/json" \
+#     -d '{"product_id": "prod-1", "quantity": 2, "customer_name": "Alice"}'
+# =====================================================================
+
+version: "3.8"
+
+services:
+  # ─────────────────────────────────────────────────────────────────
+  # Service A — API Gateway
+  # ─────────────────────────────────────────────────────────────────
+  # The entry point for all external traffic.
+  # Forwards requests to service-b (REST) and service-c-grpc (gRPC).
+  # Exposed on host port 8000.
+  service-a:
+    build:
+      context: ./service_a_gateway
+      dockerfile: Dockerfile
+    container_name: service-a-gateway
+    ports:
+      # Map host port 8000 to container port 8000.
+      # Access via: http://localhost:8000
+      - "8000:8000"
+    environment:
+      # Override service URLs to use Docker Compose service names.
+      # These match the K8s Service names for code compatibility.
+      SERVICE_B_URL: "http://service-b:8000"
+      SERVICE_C_GRPC_HOST: "service-c-grpc"
+      SERVICE_C_GRPC_PORT: "50051"
+      LOG_LEVEL: "INFO"
+      DEBUG: "false"
+      APP_NAME: "Service A - API Gateway (Docker Compose)"
+    depends_on:
+      # Ensure dependencies start before this service.
+      # Note: depends_on only waits for container START, not READINESS.
+      # The application must handle connection retries on its own.
+      service-b:
+        condition: service_started
+      service-c-grpc:
+        condition: service_started
+    networks:
+      - microservices
+    # Health check matching our K8s liveness probe.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  # ─────────────────────────────────────────────────────────────────
+  # Service B — Order Service (REST)
+  # ─────────────────────────────────────────────────────────────────
+  # Internal order management service.
+  # Accessible by service-a via: http://service-b:8000
+  # Also exposed on host port 8001 for direct debugging.
+  service-b:
+    build:
+      context: ./service_b_orders
+      dockerfile: Dockerfile
+    container_name: service-b-orders
+    ports:
+      # Host port 8001 for direct access during development.
+      # In K8s, this service would NOT be externally accessible.
+      - "8001:8000"
+    environment:
+      LOG_LEVEL: "INFO"
+    networks:
+      - microservices
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped
+
+  # ─────────────────────────────────────────────────────────────────
+  # Service C — Inventory Service (gRPC)
+  # ─────────────────────────────────────────────────────────────────
+  # Internal inventory service using gRPC.
+  # Accessible by service-a via: service-c-grpc:50051
+  # Also exposed on host port 50051 for direct gRPC debugging.
+  #
+  # The container name "service-c-grpc" matches the K8s Service name
+  # so DNS resolution works the same way in both environments.
+  service-c-grpc:
+    build:
+      context: ./service_c_inventory
+      dockerfile: Dockerfile
+    container_name: service-c-grpc
+    ports:
+      # Host port 50051 for direct gRPC access during development.
+      # Test with: grpcurl -plaintext localhost:50051 list
+      - "50051:50051"
+    environment:
+      GRPC_PORT: "50051"
+      LOG_LEVEL: "INFO"
+    networks:
+      - microservices
+    # gRPC doesn't have a simple HTTP health check.
+    # Use grpc_health_probe or a custom script.
+    # For Docker Compose, a simple TCP check works:
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; s=socket.socket(); s.connect(('localhost', 50051)); s.close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+# ─────────────────────────────────────────────────────────────────────
+# Network Configuration
+# ─────────────────────────────────────────────────────────────────────
+# A custom bridge network allows containers to communicate using
+# their service names as DNS hostnames.
+#
+# Without a custom network:
+#   - Containers use the default bridge network
+#   - DNS resolution by service name doesn't work
+#   - You'd need to use container IPs (fragile)
+#
+# With a custom network:
+#   - DNS resolution by service name works automatically
+#   - Containers are isolated from other Docker networks
+#   - Simulates K8s Service DNS behavior
+networks:
+  microservices:
+    driver: bridge
+    name: fastapi-mastery-network

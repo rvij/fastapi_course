@@ -1,0 +1,145 @@
+# =============================================================================
+# .dockerignore — Controls what gets sent to the Docker build context
+# =============================================================================
+#
+# When you run `docker build .`, Docker packages the current directory into
+# a "build context" and sends it to the Docker daemon. Without .dockerignore,
+# EVERYTHING in the directory is sent — including files you definitely don't
+# want in your image.
+#
+# This file works like .gitignore: matching files/directories are excluded
+# from the build context. This provides three benefits:
+#
+# 1. FASTER BUILDS: Less data to send to the Docker daemon
+#    (a .git directory alone can be 100MB+)
+#
+# 2. SMALLER IMAGES: Excluded files can't accidentally end up in the image
+#    via a broad "COPY . ." instruction
+#
+# 3. SECURITY: Sensitive files (.env, credentials) won't be baked into
+#    image layers (which can be inspected by anyone with access to the image)
+#
+# 4. BETTER CACHING: Changes to ignored files don't invalidate Docker's
+#    layer cache, so builds stay fast even when non-code files change
+# =============================================================================
+
+# ---------------------------------------------------------------------------
+# Version Control
+# ---------------------------------------------------------------------------
+# The .git directory contains the entire repository history. It's often the
+# largest directory in a project (100MB+) and is completely useless inside
+# a Docker image. Excluding it can cut build context transfer time in half.
+.git
+.gitignore
+
+# ---------------------------------------------------------------------------
+# Python Artifacts
+# ---------------------------------------------------------------------------
+# __pycache__: Compiled bytecode files (.pyc) that Python generates on import.
+#   These are platform-specific and must be regenerated inside the container.
+#   Including them can cause subtle compatibility bugs.
+#
+# *.pyc / *.pyo: Individual compiled bytecode files outside of __pycache__.
+#
+# *.egg-info / dist / build: Python packaging artifacts from setuptools.
+#   Only relevant if you're building a pip package, not a web app.
+__pycache__
+**/__pycache__
+*.pyc
+*.pyo
+*.egg-info
+dist/
+build/
+
+# ---------------------------------------------------------------------------
+# Virtual Environments
+# ---------------------------------------------------------------------------
+# If you have a local virtualenv (venv, .venv, env), it should NEVER be
+# copied into the image. The image creates its own virtualenv with the
+# correct platform-specific binaries. A macOS venv won't work in a Linux
+# container, and copying it bloats the image by 100-500MB.
+venv/
+.venv/
+env/
+
+# ---------------------------------------------------------------------------
+# Testing & Coverage
+# ---------------------------------------------------------------------------
+# Test files and coverage reports aren't needed in production images.
+# They increase image size and potentially expose internal testing details.
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+.nox/
+
+# ---------------------------------------------------------------------------
+# IDE & Editor Files
+# ---------------------------------------------------------------------------
+# IDE configuration is developer-specific and has no place in a Docker image.
+# VS Code's .vscode/ might contain debug configs with local file paths that
+# don't exist inside the container.
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# ---------------------------------------------------------------------------
+# Environment & Secrets
+# ---------------------------------------------------------------------------
+# THIS IS THE MOST IMPORTANT SECTION.
+#
+# .env files often contain secrets (database passwords, API keys, tokens).
+# If these get into a Docker image, they're permanently baked into the image
+# layers. Anyone who pulls the image can extract them with:
+#   docker history --no-trunc <image>
+#   docker save <image> | tar -x
+#
+# NEVER let secret files into your Docker build context.
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# ---------------------------------------------------------------------------
+# Docker Files
+# ---------------------------------------------------------------------------
+# Docker-related files aren't needed inside the image (they're used to BUILD
+# the image, not run the application). Including them is just unnecessary bloat.
+Dockerfile
+Dockerfile.*
+docker-compose*.yml
+.dockerignore
+
+# ---------------------------------------------------------------------------
+# Documentation
+# ---------------------------------------------------------------------------
+# README and docs are for humans reading the repository, not for the
+# application runtime. Exclude them to keep the image lean.
+README.md
+docs/
+*.md
+LICENSE
+
+# ---------------------------------------------------------------------------
+# Scripts (selectively include what's needed)
+# ---------------------------------------------------------------------------
+# We include scripts/start.sh (it's needed at runtime) but exclude
+# development/CI scripts that aren't needed in the image.
+# Note: We don't exclude scripts/ entirely because start.sh is COPY'd
+# explicitly in the Dockerfile.
+
+# ---------------------------------------------------------------------------
+# Miscellaneous
+# ---------------------------------------------------------------------------
+# Logs should be sent to stdout/stderr in containers, not written to files.
+# Any log files in the build context are from local development.
+*.log
+logs/
+
+# Temporary files have no place in Docker images.
+tmp/
+temp/
